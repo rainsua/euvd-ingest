@@ -44,8 +44,8 @@ if [[ "$MODE" == "vendor" ]]; then
         "$VENDOR")
 
     echo ""
-    read -rp "From date (YYYY-MM-DD): " FROM_DATE
-    read -rp "To date   (YYYY-MM-DD): " TO_DATE
+    read -rp "From date (YYYY-MM-DD, oldest boundary): " FROM_DATE
+    read -rp "To date   (YYYY-MM-DD, most recent boundary): " TO_DATE
 
     date_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
     if [[ ! "$FROM_DATE" =~ $date_re || ! "$TO_DATE" =~ $date_re ]]; then
@@ -100,8 +100,6 @@ check_response() {
 }
 
 # ── Ingestion: single-shot bare-array endpoints ───────────────────────────────
-# Both /lastvulnerabilities and /criticalvulnerabilities return a bare JSON
-# array with no pagination — one call gets everything they expose.
 ingest_single_shot() {
     local endpoint="$1" label="$2"
     local url="${BASE_URL}/${endpoint}?size=100"
@@ -119,15 +117,52 @@ ingest_single_shot() {
     local count
     count=$(echo "$body" | jq 'length')
     echo "Fetched $count records."
-
     echo "$body" > "$OUTPUT_FILE"
 }
 
-# ── Ingestion: paginated vendor+date search ───────────────────────────────────
-# /search returns {"items":[], "total":N} and supports text=, fromDate=, toDate=
+# ── Ingestion: vendor + date range ───────────────────────────────────────────
+# Probes /search with text= once. If the API returns zero items it is treated
+# as a broken endpoint and the script exits rather than writing an empty file.
 ingest_vendor() {
     echo ""
-    echo "Searching for '$VENDOR'  $FROM_DATE → $TO_DATE..."
+    echo "Probing /search endpoint for '$VENDOR' ($FROM_DATE → $TO_DATE)..."
+
+    local probe_query="text=${ENCODED_VENDOR}&fromDate=${FROM_DATE}&toDate=${TO_DATE}&page=0&size=5"
+    local probe_url="${BASE_URL}/search?${probe_query}"
+    local response body status
+
+    response=$(do_request "$probe_url")
+    body=$(echo "$response" | head -n -1)
+    status=$(echo "$response" | tail -n 1)
+
+    check_response "$body" "$status" "probe — $probe_url"
+
+    local probe_count probe_total
+    probe_count=$(echo "$body" | jq '.items | length')
+    probe_total=$(echo "$body" | jq '.total')
+
+    # Treat null/0 as a dead endpoint rather than "genuinely no results",
+    # since all our prior attempts with valid vendors returned zero.
+    if [[ -z "$probe_count" || "$probe_count" == "null" || "$probe_count" == "0" ]]; then
+        echo "" >&2
+        echo "──────────────────────────────────────────────────────────" >&2
+        echo "  VENDOR SEARCH UNAVAILABLE" >&2
+        echo "──────────────────────────────────────────────────────────" >&2
+        echo "  The /search endpoint returned zero results for '$VENDOR'." >&2
+        echo "  This is consistent with the EUVD API's vendor/text filter" >&2
+        echo "  being non-functional or WAF-blocked on ENISA's side." >&2
+        echo "" >&2
+        echo "  No output file was written." >&2
+        echo "" >&2
+        echo "  Alternatives:" >&2
+        echo "    • Use 'Latest 100' or 'Latest critical' modes instead." >&2
+        echo "    • Check https://euvd.enisa.europa.eu/apidoc for API changes." >&2
+        echo "──────────────────────────────────────────────────────────" >&2
+        exit 1
+    fi
+
+    # Probe succeeded — proceed with full paginated ingestion
+    echo "Probe OK. API reports $probe_total total records. Starting full ingestion..."
     echo "[]" > "$OUTPUT_FILE"
 
     local page=0 total_fetched=0
@@ -136,7 +171,6 @@ ingest_vendor() {
         local query="text=${ENCODED_VENDOR}&fromDate=${FROM_DATE}&toDate=${TO_DATE}&page=${page}&size=100"
         local url="${BASE_URL}/search?${query}"
 
-        local response body status
         response=$(do_request "$url")
         body=$(echo "$response" | head -n -1)
         status=$(echo "$response" | tail -n 1)
