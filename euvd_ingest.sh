@@ -99,46 +99,27 @@ check_response() {
     fi
 }
 
+# ── Ingestion: single-shot bare-array endpoints ───────────────────────────────
 ingest_single_shot() {
     local endpoint="$1" label="$2"
+    local url="${BASE_URL}/${endpoint}"
+
     echo ""
     echo "Fetching ${label}..."
-    echo "[]" > "$OUTPUT_FILE"
 
-    local page=0 total_fetched=0
+    local response body status
+    response=$(do_request "$url")
+    body=$(echo "$response" | head -n -1)
+    status=$(echo "$response" | tail -n 1)
 
-    while true; do
-        local url="${BASE_URL}/${endpoint}?page=${page}&size=100"
-        local response body status
+    check_response "$body" "$status" "$url"
 
-        response=$(do_request "$url")
-        body=$(echo "$response" | head -n -1)
-        status=$(echo "$response" | tail -n 1)
-
-        check_response "$body" "$status" "$url"
-
-        local count
-        count=$(echo "$body" | jq 'length')
-
-        if [[ -z "$count" || "$count" == "null" || "$count" == "0" ]]; then
-            echo "No more records found."
-            break
-        fi
-
-        echo "Page $page: $count records."
-
-        local tmp
-        tmp=$(mktemp)
-        jq -s '.[0] + .[1]' "$OUTPUT_FILE" <(echo "$body") \
-            > "$tmp" && mv "$tmp" "$OUTPUT_FILE"
-
-        total_fetched=$((total_fetched + count))
-        page=$((page + 1))
-        sleep 1
-    done
-
-    echo "Ingestion complete. $total_fetched total records written."
+    local count
+    count=$(echo "$body" | jq 'length')
+    echo "Fetched $count records."
+    echo "$body" > "$OUTPUT_FILE"
 }
+
 # ── Ingestion: vendor + date range ───────────────────────────────────────────
 # Probes /search with text= once. If the API returns zero items it is treated
 # as a broken endpoint and the script exits rather than writing an empty file.
@@ -146,7 +127,7 @@ ingest_vendor() {
     echo ""
     echo "Probing /search endpoint for '$VENDOR' ($FROM_DATE → $TO_DATE)..."
 
-    local probe_query="text=${ENCODED_VENDOR}&fromDate=${FROM_DATE}&toDate=${TO_DATE}&page=0&size=5"
+    local probe_query="vendor=${ENCODED_VENDOR}&fromDate=${FROM_DATE}&toDate=${TO_DATE}&page=0&size=5"
     local probe_url="${BASE_URL}/search?${probe_query}"
     local response body status
 
@@ -187,7 +168,7 @@ ingest_vendor() {
     local page=0 total_fetched=0
 
     while true; do
-        local query="text=${ENCODED_VENDOR}&fromDate=${FROM_DATE}&toDate=${TO_DATE}&page=${page}&size=100"
+        local query="vendor=${ENCODED_VENDOR}&fromDate=${FROM_DATE}&toDate=${TO_DATE}&page=${page}&size=100"
         local url="${BASE_URL}/search?${query}"
 
         response=$(do_request "$url")
