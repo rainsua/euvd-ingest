@@ -99,27 +99,46 @@ check_response() {
     fi
 }
 
-# ── Ingestion: single-shot bare-array endpoints ───────────────────────────────
 ingest_single_shot() {
     local endpoint="$1" label="$2"
-    local url="${BASE_URL}/${endpoint}?size=100"
-
     echo ""
     echo "Fetching ${label}..."
+    echo "[]" > "$OUTPUT_FILE"
 
-    local response body status
-    response=$(do_request "$url")
-    body=$(echo "$response" | head -n -1)
-    status=$(echo "$response" | tail -n 1)
+    local page=0 total_fetched=0
 
-    check_response "$body" "$status" "$url"
+    while true; do
+        local url="${BASE_URL}/${endpoint}?page=${page}&size=100"
+        local response body status
 
-    local count
-    count=$(echo "$body" | jq 'length')
-    echo "Fetched $count records."
-    echo "$body" > "$OUTPUT_FILE"
+        response=$(do_request "$url")
+        body=$(echo "$response" | head -n -1)
+        status=$(echo "$response" | tail -n 1)
+
+        check_response "$body" "$status" "$url"
+
+        local count
+        count=$(echo "$body" | jq 'length')
+
+        if [[ -z "$count" || "$count" == "null" || "$count" == "0" ]]; then
+            echo "No more records found."
+            break
+        fi
+
+        echo "Page $page: $count records."
+
+        local tmp
+        tmp=$(mktemp)
+        jq -s '.[0] + .[1]' "$OUTPUT_FILE" <(echo "$body") \
+            > "$tmp" && mv "$tmp" "$OUTPUT_FILE"
+
+        total_fetched=$((total_fetched + count))
+        page=$((page + 1))
+        sleep 1
+    done
+
+    echo "Ingestion complete. $total_fetched total records written."
 }
-
 # ── Ingestion: vendor + date range ───────────────────────────────────────────
 # Probes /search with text= once. If the API returns zero items it is treated
 # as a broken endpoint and the script exits rather than writing an empty file.
