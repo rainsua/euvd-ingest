@@ -41,6 +41,7 @@ git clone https://github.com/rainsua/euvd-ingest.git
 cd euvd-ingest
 chmod +x euvd_ingest.sh
 ```
+
 ## Usage
 
 Invoke `./euvd_ingest.sh` from any Unix-like terminal. 
@@ -70,10 +71,43 @@ To date   (YYYY-MM-DD, most recent boundary):
 
 The Azure WAF in front of the API blocks recognizable HTTP client libraries like curl's UA and Python's requests library. This doesn't appear to be documented. The script solves this by sending a Firefox User-Agent string.
 
+```mermaid
+flowchart TD
+    A[Script initialises] --> B[Set User-Agent to Firefox UA string]
+    B --> C[Make API request]
+    C --> D{Azure WAF inspects UA}
+    D -- Recognisable client library --> E[WAF returns HTTP 403]
+    D -- Browser-like UA --> F[Request reaches ENISA API]
+    F --> G[API returns response]
+    E --> H[Script exits with error]
+```
+
 ### Response envelope differs between endpoints
 
-`/api/lastvulnerabilities` and `/api/criticalvulnerabilities` return a bare JSON array. `/api/search` returns a wrapped object `{"items":[], "total":N}`. This is undocumented and requires separate handling in code.
+`/api/lastvulnerabilities` and `/api/criticalvulnerabilities` return a bare JSON array. `/api/search` returns a wrapped object `{"items":[], "total":N}`. This is undocumented and requires separate handling in code. The diagrams below illustrate how each is handled.
 
-## Attribution
+```mermaid
+flowchart TD
+    A[Start ingestion] --> B[Single API call]
+    B --> C{HTTP 200?}
+    C -- No --> D[Exit with error]
+    C -- Yes --> E[Write bare array to output file]
+    E --> F[Apply pretty or compact formatting]
+    F --> G[Write output file]
+```
+```mermaid
+flowchart TD
+    A[Call /api/search] --> B[API returns envelope object]
+    B --> C{Parse response}
+    C --> D[Extract .items array]
+    C --> E[Extract .total count]
+    D --> F[Append items to temp file]
+    E --> G{More pages?\nfetched < total}
+    G -- Yes --> H[Increment page counter]
+    H --> I[Fetch next page]
+    I --> B
+    G -- No --> J[Merge all pages into single JSON array]
+    J --> K[Apply pretty or compact formatting]
+    K --> L[Write output file]
+```
 
-The euvd_ingest.sh script was developed iteratively with Claude (Anthropic) as an AI assistant, including empirical testing and debugging of undocumented API behaviour.
